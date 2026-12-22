@@ -24,6 +24,36 @@ const DEFAULT_TO = 'Preventivehomeservices@gmail.com,preventivehomesolutions@out
 const ALWAYS_BCC = ['akash@ethixweb.com', 'amar@ethixweb.com']
 const splitList = (v) => String(v || '').split(',').map((a) => a.trim()).filter(Boolean)
 
+// Best-effort per-IP limit kept in memory (resets when the function instance
+// recycles). Stops one source from hammering the form and the mail quota.
+const RATE_LIMIT = 5
+const RATE_WINDOW_MS = 10 * 60 * 1000
+const hits = new Map()
+function isRateLimited(ip) {
+  const now = Date.now()
+  const recent = (hits.get(ip) || []).filter((t) => now - t < RATE_WINDOW_MS)
+  if (recent.length >= RATE_LIMIT) {
+    hits.set(ip, recent)
+    return true
+  }
+  recent.push(now)
+  hits.set(ip, recent)
+  if (hits.size > 5000) {
+    for (const [key, times] of hits) {
+      if (times.every((t) => now - t >= RATE_WINDOW_MS)) hits.delete(key)
+    }
+  }
+  return false
+}
+
+// The confirmation goes to a visitor-typed address, so only a plain first
+// name may appear in it; anything else is dropped and a neutral greeting used.
+const FIRST_NAME_RE = /^[A-Za-z\u00C0-\u024F' -]{1,40}$/
+function safeFirstName(fullName) {
+  const first = fullName.split(/\s+/)[0] || ''
+  return FIRST_NAME_RE.test(first) ? first : ''
+}
+
 const MAX_BODY_BYTES = 100 * 1024 // 100KB — far more than a lead form needs
 
 async function readBody(req) {
@@ -77,7 +107,20 @@ export default async function handler(req, res) {
     return res.status(405).json({ success: false, message: 'Method not allowed' })
   }
 
-  const body = await readBody(req)
+  // Vercel sets x-forwarded-for (first entry is the real client) and x-real-ip.
+  const clientIp =
+    String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() ||
+    String(req.headers['x-real-ip'] || '').trim() ||
+    'unknown'
+  if (clientIp !== 'unknown' && isRateLimited(clientIp)) {
+    return res.status(429).json({
+      success: false,
+      message: `Too many requests. Please try again later or call us at ${PHONE_DISPLAY}.`,
+    })
+  }
+
+  let body = await readBody(req)
+  if (!body || typeof body !== 'object' || Array.isArray(body)) body = {}
   if (body.__tooLarge) {
     return res.status(413).json({ success: false, message: 'Request too large.' })
   }
@@ -85,6 +128,20 @@ export default async function handler(req, res) {
     name, firstName, lastName, email, phone, service, message,
     section, recaptchaToken,
   } = body
+
+  // Every field must be a string (or absent); a number/object/array from a
+  // direct API call gets a clean 400 instead of crashing on .trim().
+  const isOptStr = (v) => v === undefined || v === null || typeof v === 'string'
+  if (![name, firstName, lastName, email, phone, service, message, section, recaptchaToken].every(isOptStr)) {
+    return res.status(400).json({ success: false, message: 'Please check the form and try again.' })
+  }
+  if (
+    (firstName && firstName.length > 100) ||
+    (lastName && lastName.length > 100) ||
+    (recaptchaToken && recaptchaToken.length > 4000)
+  ) {
+    return res.status(400).json({ success: false, message: 'One of the fields is too long. Please shorten it and try again.' })
+  }
 
   const fullName = (name || [firstName, lastName].filter(Boolean).join(' ')).trim()
 
@@ -112,7 +169,7 @@ export default async function handler(req, res) {
   }
 
   // 1) Verify the human.
-  const remoteip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim()
+  const remoteip = clientIp === 'unknown' ? '' : clientIp
   const captcha = await verifyRecaptcha(recaptchaToken, remoteip)
   if (!captcha.ok) {
     return res.status(400).json({
@@ -222,11 +279,11 @@ export default async function handler(req, res) {
   // can be followed up on, never surfaced to the visitor as an error).
   let customerConfirmation = 'skipped'
   if (email) {
-    const firstName = fullName.split(' ')[0]
-    const customerFields = { firstName, service, submittedAt }
+    const firstName = safeFirstName(fullName)
+    const customerFields = { firstName, submittedAt }
     const customerResult = await sendMail('customer', {
       to: email,
-      subject: `Thanks, ${firstName} - We Received Your PHS Request`,
+      subject: firstName ? `Thanks, ${firstName} - We Received Your PHS Request` : 'We Received Your PHS Request',
       html_body: customerEmailHtml(customerFields),
       text_body: customerEmailText(customerFields),
     })

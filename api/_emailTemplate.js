@@ -236,14 +236,19 @@ export function ownerEmailText({ fullName, phone, email, service, message, secti
  * Customer-facing confirmation email — the "trust + confirmation" moment.
  * Deliberately minimal: no internal routing, no technical details, only
  * what reassures the customer their request was received.
+ *
+ * This goes to whatever address was typed into the form, so it carries only
+ * fixed text plus a validated first name (or none). Never add service,
+ * message or any other visitor-typed text here: that would let anyone use
+ * the PHS domain to deliver their own words to a stranger's inbox.
  */
-export function customerEmailHtml({ firstName, service, submittedAt }) {
+export function customerEmailHtml({ firstName, submittedAt }) {
+  const greeting = firstName ? `Thanks, ${escapeHtml(firstName)} - we've got your request` : "Thanks - we've got your request"
   const bodyHtml = `
-    <h1 style="margin:0 0 6px;font:800 22px/1.3 Arial,Helvetica,sans-serif;color:${COLORS.navy};">Thanks, ${escapeHtml(firstName)} - we've got your request</h1>
+    <h1 style="margin:0 0 6px;font:800 22px/1.3 Arial,Helvetica,sans-serif;color:${COLORS.navy};">${greeting}</h1>
     <p style="margin:0 0 28px;font:400 15px/1.65 Arial,Helvetica,sans-serif;color:${COLORS.ink};">Thank you for reaching out to Preventive Home Solutions. We've received your request and our team will review the details shortly.</p>
 
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
-      ${infoRow('Service Requested', escapeHtml(service), { emphasis: true })}
       ${infoRow('Submitted', escapeHtml(submittedAt))}
     </table>
 
@@ -276,13 +281,12 @@ export function customerEmailHtml({ firstName, service, submittedAt }) {
   })
 }
 
-export function customerEmailText({ firstName, service, submittedAt }) {
+export function customerEmailText({ firstName, submittedAt }) {
   return [
-    `Thanks, ${firstName} - we've got your request.`,
+    firstName ? `Thanks, ${firstName} - we've got your request.` : "Thanks - we've got your request.",
     '',
     "Thank you for reaching out to Preventive Home Solutions. We've received your request and our team will review the details shortly.",
     '',
-    `Service Requested: ${service}`,
     `Submitted: ${submittedAt}`,
     '',
     'WHAT HAPPENS NEXT?',
